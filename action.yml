@@ -6,15 +6,18 @@ branding:
   color: 'green'
 
 inputs:
-  release-version:
-    description: Release version type (patch, minor, or major)
+  channel:
+    description: Channel
     required: true
-  prerelease:
-    description: Pre-release (beta). Skips changelog update and GitHub Release.
-    required: false
-    default: 'false'
+  version:
+    description: Version
+    required: true
   skip-npm-publish:
     description: Skip npm publish step
+    required: false
+    default: 'false'
+  skip-changelog-update:
+    description: Skip Changelog and GitHub release
     required: false
     default: 'false'
   dry-run:
@@ -35,64 +38,154 @@ runs:
         git config user.email "github-actions[bot]@users.noreply.github.com"
 
     - name: Bump version
+      id: bump-version
       shell: bash
+      env:
+        CHANNEL: ${{ inputs.channel }}
+        VERSION_INCREMENT: ${{ inputs.version }}
       run: |
-        VERSION_ARG=${{ inputs.release-version }}
-        if [[ "${{ inputs.prerelease }}" == "true" ]]; then
-          VERSION_ARG="pre${VERSION_ARG}"
+        CURRENT_VERSION=$(npm pkg get version | tr -d '"')
+        echo "PREVIOUS_VERSION=$CURRENT_VERSION" >> "$GITHUB_ENV"
+        VERSION_OPERATION=$(node "$GITHUB_ACTION_PATH/src/action/versioning.ts" "$CURRENT_VERSION" "$CHANNEL" "$VERSION_INCREMENT")
+        if [[ "$CHANNEL" == "stable" ]]; then
+          npm version "$VERSION_OPERATION" --no-git-tag-version
+          echo "prerelease=false" >> $GITHUB_OUTPUT
+        else
+          npm version "$VERSION_OPERATION" --no-git-tag-version --preid="$CHANNEL"
+          echo "prerelease=true" >> $GITHUB_OUTPUT
         fi
-        npm version $VERSION_ARG --no-git-tag-version --preid=beta
         VERSION=$(npm pkg get version | tr -d '"')
         echo "VERSION=$VERSION" >> $GITHUB_ENV
 
     # Skipped for pre-releases: the [Unreleased] section keeps accumulating
     # changes so that the next stable release includes the full changelog.
     - name: Update changelog and extract release notes
-      if: ${{ inputs.prerelease != 'true' }}
+      if: ${{ inputs.skip-changelog-update != 'true' && steps.bump-version.outputs.prerelease != 'true' }}
+      id: update-changelog
       shell: bash
       run: |
-        NOTES=$(node $GITHUB_ACTION_PATH/scripts/changelog.mts ${{ env.VERSION }})
+        NOTES=$(node "$GITHUB_ACTION_PATH/src/action/changelog.ts" "${{ env.VERSION }}")
         echo "NOTES<<EOF" >> $GITHUB_ENV
         echo "$NOTES" >> $GITHUB_ENV
         echo "EOF" >> $GITHUB_ENV
 
     - name: Commit, tag, push
+      id: commit-release
       if: ${{ inputs.dry-run != 'true' }}
       shell: bash
-      run: |
-        git add package.json package-lock.json CHANGELOG.md
-        git commit --no-verify -m "v${{ env.VERSION }}"
-        git tag "v${{ env.VERSION }}"
-        git push --no-verify origin HEAD --tags
+      run: node "$GITHUB_ACTION_PATH/src/action/commit-tag-push.ts"
       env:
+        CHANGELOG_UPDATED: ${{ steps.update-changelog.outcome == 'success' }}
         GH_TOKEN: ${{ inputs.github-token }}
 
     - name: Publish to npm
+      id: publish-npm
       if: ${{ inputs.dry-run != 'true' && inputs.skip-npm-publish != 'true' }}
       shell: bash
       # --provenance attaches a signed build attestation via OIDC (requires id-token: write).
-      # --tag sets the dist-tag on the registry (e.g. npm install pkg@next).
+      # --tag sets the prerelease channel as the registry dist-tag.
       # Stable releases use the default 'latest' tag automatically.
-      run: npm publish --provenance --access public${{ inputs.prerelease == 'true' && ' --tag next' || '' }}
+      env:
+        CHANNEL: ${{ inputs.channel }}
+      run: |
+        if [[ "$CHANNEL" == "stable" ]]; then
+          npm publish --provenance --access public
+        else
+          npm publish --provenance --access public --tag "$CHANNEL"
+        fi
+
+    - name: Roll back failed npm release
+      id: rollback-release
+      if: ${{ failure() && steps.commit-release.outcome == 'success' && steps.publish-npm.outcome == 'failure' }}
+      shell: bash
+      env:
+        BRANCH_REF: ${{ steps.commit-release.outputs.branch-ref }}
+        PREVIOUS_SHA: ${{ steps.commit-release.outputs.previous-sha }}
+        RELEASE_SHA: ${{ steps.commit-release.outputs.release-sha }}
+        TAG_REF: ${{ steps.commit-release.outputs.tag-ref }}
+        TAG_SHA: ${{ steps.commit-release.outputs.tag-sha }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        PUBLISHED_VERSION=$(node "$GITHUB_ACTION_PATH/src/action/check-published-version.ts" "$VERSION")
+        echo "published-version=$PUBLISHED_VERSION" >> "$GITHUB_OUTPUT"
+        if [[ "$PUBLISHED_VERSION" != absent ]]; then
+          exit 0
+        fi
+
+        git push --atomic --no-verify --no-follow-tags \
+          --force-with-lease="$BRANCH_REF:$RELEASE_SHA" --force-with-lease="$TAG_REF:$TAG_SHA" \
+          origin "$PREVIOUS_SHA:$BRANCH_REF" ":$TAG_REF"
 
     # Skipped for pre-releases: GitHub Releases are only created for stable
     # versions to keep the release list clean.
     - name: Create GitHub Release
-      if: ${{ inputs.dry-run != 'true' && inputs.prerelease != 'true' }}
+      id: create-github-release
+      if: ${{ inputs.dry-run != 'true' && inputs.skip-changelog-update != 'true' && steps.bump-version.outputs.prerelease != 'true' }}
       shell: bash
       run: echo "$NOTES" | gh release create "v${{ env.VERSION }}" --title "v${{ env.VERSION }}" --notes-file -
       env:
         GH_TOKEN: ${{ inputs.github-token }}
 
-    - name: Dry run summary
-      if: ${{ inputs.dry-run == 'true' }}
+    - name: Release summary
+      if: ${{ !cancelled() && (steps.commit-release.outcome == 'success' || (inputs.dry-run == 'true' && success())) }}
       shell: bash
+      env:
+        DRY_RUN: ${{ inputs.dry-run }}
+        SKIP_NPM_PUBLISH: ${{ inputs.skip-npm-publish }}
+        PRERELEASE: ${{ steps.bump-version.outputs.prerelease }}
+        CHANGELOG_UPDATED: ${{ steps.update-changelog.outcome == 'success' }}
+        GITHUB_RELEASE_OUTCOME: ${{ steps.create-github-release.outcome }}
+        NPM_RELEASE_OUTCOME: ${{ steps.publish-npm.outcome }}
+        ROLLBACK_OUTCOME: ${{ steps.rollback-release.outcome }}
+        PUBLISHED_VERSION: ${{ steps.rollback-release.outputs.published-version }}
       run: |
-        echo "=== Dry run - no changes pushed or published ==="
-        echo "Version: ${{ env.VERSION }}"
-        echo "--- Release notes ---"
-        echo "$NOTES"
-        echo "--- package.json version ---"
-        npm pkg get version
-        echo "--- Release files diff ---"
-        git diff package.json package-lock.json CHANGELOG.md
+        {
+          if [[ "$DRY_RUN" == 'true' ]]; then
+            printf '### Release summary (dry run)\n\n'
+            printf '❗️ No changes pushed or published.\n\n'
+          else
+            printf '### Release summary\n\n'
+          fi
+          printf 'Old version: **%s**  \nNew version: **%s**\n\n' "$PREVIOUS_VERSION" "$VERSION"
+          if [[ "$DRY_RUN" == 'true' && "$SKIP_NPM_PUBLISH" != 'true' ]]; then
+            printf '%s\n' '- ✖️ NPM release skipped (dry-run)'
+          elif [[ "$NPM_RELEASE_OUTCOME" == 'success' ]]; then
+            printf '%s\n' '- ✅ NPM release created'
+          elif [[ "$NPM_RELEASE_OUTCOME" == 'skipped' ]]; then
+            printf '%s\n' '- ✖️ NPM release skipped'
+          elif [[ "$NPM_RELEASE_OUTCOME" == 'failure' ]]; then
+            printf '%s\n' '- ❌ npm publish failed'
+            case "$ROLLBACK_OUTCOME:$PUBLISHED_VERSION" in
+              success:absent) printf '%s\n' '- Release commit and tag rolled back on origin' ;;
+              success:present) printf '%s\n' '- Release refs kept because the version exists on npm' ;;
+              failure:*) printf '%s\n' '- Rollback failed. Review the rollback step before retrying.' ;;
+              *) printf '%s\n' '- Release refs kept because the registry lookup was inconclusive' ;;
+            esac
+          fi
+          if [[ "$DRY_RUN" == 'true' && "$CHANGELOG_UPDATED" == 'true' ]]; then
+            printf '%s\n' '- ✖️ GitHub release skipped (dry-run)'
+          elif [[ "$GITHUB_RELEASE_OUTCOME" == 'success' ]]; then
+            printf '%s\n' '- ✅ GitHub release created'
+          elif [[ "$GITHUB_RELEASE_OUTCOME" == 'skipped' ]]; then
+            if [[ "$PRERELEASE" == 'true' ]]; then
+              printf '%s\n' '- ✖️ GitHub release skipped (pre-release)'
+            else
+              printf '%s\n' '- ✖️ GitHub release skipped'
+            fi
+          fi
+          printf '\n'
+          if [[ "$DRY_RUN" != 'true' && "$NPM_RELEASE_OUTCOME" != 'failure' ]]; then
+            printf '**Run this command locally** in the `%s` project to avoid future conflicts:\n\n' "${GITHUB_REPOSITORY##*/}"
+            printf '```sh\ngit pull --rebase\n```\n\n'
+          fi
+          if [[ "$CHANGELOG_UPDATED" == 'true' ]]; then
+            printf '<details>\n<summary>Release notes</summary>\n\n%s\n\n</details>\n\n' "$NOTES"
+          fi
+          printf '<details>\n<summary>Release files diff</summary>\n\n```diff\n'
+          if [[ "$DRY_RUN" == 'true' ]]; then
+            git diff --no-color -- package.json package-lock.json CHANGELOG.md
+          else
+            git show --format= --no-color HEAD -- package.json package-lock.json CHANGELOG.md
+          fi
+          printf '```\n\n</details>\n'
+        } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,57 @@
+.npm-release-preview {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 4px;
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid var(--borderColor-default, var(--color-border-default));
+  border-radius: 6px;
+  color: var(--fgColor-default, var(--color-fg-default));
+  background: var(--bgColor-muted, var(--color-canvas-subtle));
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.npm-release-preview__row {
+  display: contents;
+}
+
+.npm-release-preview__label {
+  color: var(--fgColor-muted, var(--color-fg-muted));
+}
+
+.npm-release-preview__value {
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, Liberation Mono, monospace;
+  font-weight: 600;
+}
+
+.npm-release-preview__value--error {
+  color: var(--fgColor-danger, var(--color-danger-fg));
+  font-family: inherit;
+  font-weight: 400;
+}
+
+.npm-release-preview[hidden],
+.npm-release-preview [hidden] {
+  display: none;
+}
+
+.npm-release-preview__links {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.npm-release-preview__message {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+
+.npm-release-preview__value--prompt {
+  color: var(--fgColor-accent, var(--color-accent-fg, #0969da));
+  font-family: inherit;
+  font-weight: 600;
+}

@@ -1,63 +1,106 @@
 # npm-release
 
 [![Test](https://github.com/vitalets/npm-release/actions/workflows/test.yml/badge.svg)](https://github.com/vitalets/npm-release/actions/workflows/test.yml)
+[![npm version](https://img.shields.io/npm/v/@vitalets/npm-release)](https://www.npmjs.com/package/@vitalets/npm-release)
+[![License](https://img.shields.io/npm/l/@vitalets/npm-release)](LICENSE)
 
-A GitHub composite action that performs a full npm package release:
+A GitHub action that performs a full npm package release:
 
-1. Bumps the version in `package.json` (`patch`, `minor`, or `major`)
+1. Applies an explicit release channel and version increment to `package.json`
 2. Updates `CHANGELOG.md` following [Keep a Changelog](https://keepachangelog.com) format
 3. Commits, tags, and pushes the release commit
 4. Publishes to npm via **OIDC trusted publishing** — no stored npm token required
 5. Creates a GitHub Release with the extracted changelog notes
 
-## Prerequisites
+<img src="https://raw.githubusercontent.com/vitalets/npm-release/main/screenshot.png" alt="GitHub Run workflow form for selecting the release channel and version" width="368">
 
-### 1. Enable OIDC Trusted Publishing
+## Usage
 
-This action publishes to npm using [OIDC Trusted Publishing](https://docs.npmjs.com/generating-provenance-statements#publishing-with-a-trusted-publisher) — no `NPM_TOKEN` secret needed. Configure your package on npmjs.com:
+### 1. Set the package repository
+
+Add the `repository` field to the `package.json` of the package being published:
+
+```json
+{
+  "repository": { 
+    "type": "git", 
+    "url": "git+https://github.com/OWNER/REPO.git" 
+  }
+}
+```
+
+### 2. Publish the first version manually
+
+Your package must exist on npm before you can configure trusted publishing. If you haven't published it yet, run these commands from your package directory after completing your build and tests:
+
+```sh
+npm login
+# ...commands to build your package, e.g. npm run build
+npm publish --access public
+```
+
+This publishes the version specified in `package.json`. The `--access public` flag also makes scoped packages public.
+
+### 3. Enable OIDC Trusted Publishing
+
+Configure [OIDC Trusted Publishing](https://docs.npmjs.com/generating-provenance-statements#publishing-with-a-trusted-publisher) for your package on npmjs.com:
 
 1. Go to your package on [npmjs.com](https://www.npmjs.com) → **Access** → **Trusted Publishers**
 2. Add a new trusted publisher:
    - **Publisher**: GitHub Actions
    - **Repository owner**: your GitHub username or org
    - **Repository name**: your repository
-   - **Workflow filename**: the workflow file that calls this action (e.g. `publish.yml`)
+   - **Workflow filename**: the workflow file that calls this action (e.g. `release.yml`)
 
-### 2. Add CHANGELOG.md
+### 4. Add CHANGELOG.md
 
-Your repository must have a `CHANGELOG.md` following [Keep a Changelog](https://keepachangelog.com) format with an `## [Unreleased]` section:
+Unless you set `skip-changelog-update: true`, your repository must have a `CHANGELOG.md` following [Keep a Changelog](https://keepachangelog.com) format with an `## [Unreleased]` section:
 
 ```markdown
+# Changelog
+
+> This project follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
+
 ## [Unreleased]
 
-### Added
-- New feature
-
-## [1.2.0] - 2026-05-01
+- New feature 1
+- New feature 2
 ...
 ```
 
-## Usage
+### 5. Set up release workflow
 
-Full copy-paste workflow template:
+Copy-paste the following workflow to `.github/workflows/release.yml`:
+
+<details>
+<summary>release.yml</summary>
 
 ```yaml
-name: Publish to npm
+name: release
 
 on:
   workflow_dispatch:
     inputs:
-      release-version:
-        description: Release version type
+      channel:
+        description: Channel
         required: true
         type: choice
+        default: ''
+        options:
+          - ''
+          - stable
+          - next
+      version:
+        description: Version
+        required: true
+        type: choice
+        default: patch
         options:
           - patch
           - minor
           - major
-        default: patch
-      prerelease:
-        description: Pre-release (beta)
+      dry-run:
+        description: Dry run
         required: false
         type: boolean
         default: false
@@ -66,24 +109,24 @@ on:
         required: false
         type: boolean
         default: false
-      dry-run:
-        description: Dry run
+      skip-changelog-update:
+        description: Skip Changelog and GitHub release
         required: false
         type: boolean
         default: false
 
 jobs:
   publish:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     permissions:
       contents: write  # git commit, tag, push
       id-token: write  # OIDC trusted publishing to npm
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           # Required: writes .npmrc so OIDC token exchange works during npm publish
@@ -96,21 +139,208 @@ jobs:
       # - run: npm run build
       # - run: npm test
 
-      - uses: vitalets/npm-release@v1
+      - uses: vitalets/npm-release@v2
         with:
-          release-version: ${{ inputs.release-version }}
-          prerelease:       ${{ inputs.prerelease }}
+          channel:          ${{ inputs.channel }}
+          version:          ${{ inputs.version }}
           skip-npm-publish: ${{ inputs.skip-npm-publish }}
+          skip-changelog-update: ${{ inputs.skip-changelog-update }}
           dry-run:          ${{ inputs.dry-run }}
           github-token:     ${{ secrets.GITHUB_TOKEN }}
 ```
+
+</details>
+
+Adjust you project spesific pre-release checks (linting, tests).
+
+### 6. Run the workflow
+
+On GitHub:
+
+- go to **Actions**
+- select **release** in teh left panel 
+- click **Run workflow** button
+- select a Channel and Version
+- click **Run workflow** at the bottom
+
+See [Version transitions](transitions.md) for the complete release behavior reference.
+
+### 7. Update local branch
+
+After the release, run this command locally to pull the release commit and tag:
+
+```sh
+git pull --rebase
+```
+
+### Pre-release
+
+Selecting any non-`stable` channel (e.g. `next`, `alpha`, `beta`, `rc`, etc) creates a prerelease version such as `1.2.3-next.0` and publishes it with the correspoinding npm dist-tag. Consumers can install that release explicitly, for example:
+
+```sh
+npm install package-name@next
+```
+
+## Check other workflow runs before release
+
+Some repositories have heavy workflows, such as tests running on multiple platforms. Before a release, it can be acceptable to reuse the results of those runs instead of running the same checks again in the release workflow.
+
+To use this pattern, add `actions: read` to the release job's existing `permissions` and add the following step after checkout and before `vitalets/npm-release`. Adjust the workflow filenames to match your repository:
+
+```yaml
+- name: Ensure test workflow passed
+  run: |
+    gh run list --workflow=test.yml --branch="${{ github.ref_name }}" --limit=1 --json conclusion --jq '.[0].conclusion' | grep -qx "success" || (echo "test.yml workflow must pass before publishing" && exit 1)
+    # ...
+  env:
+    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+```
+
+This checks the latest run of each workflow on the selected branch. The release stops if any of these runs is missing, still running, or has not succeeded.
+
+> [!IMPORTANT]
+> The latest workflow run on a branch may belong to a different commit than the commit being released. These checks confirm branch-level results only; they do not guarantee that the code you are releasing passed those workflows. Keep this in mind when deciding whether reusing earlier results is sufficient for your release process.
 
 ## Action Inputs
 
 | Input | Required | Default | Description |
 |---|---|---|---|
-| `release-version` | yes | — | `patch`, `minor`, or `major` |
-| `prerelease` | no | `false` | Bump as pre-release (`--preid=beta`), publish with `--tag next`. Skips changelog update and GitHub Release. |
+| `channel` | yes | — | `stable` for a stable release, or an npm prerelease identifier and matching dist-tag such as `next`. Must start with a letter. |
+| `version` | yes | — | Version increment: `patch`, `minor`, or `major`. |
 | `skip-npm-publish` | no | `false` | Skip the `npm publish` step |
+| `skip-changelog-update` | no | `false` | Skip changelog updates and GitHub Release creation. Version bump, commit, tag, push, and npm publishing still run. `CHANGELOG.md` is not required. |
 | `dry-run` | no | `false` | No git push, no npm publish — prints a summary of what would happen |
 | `github-token` | yes | — | Pass `secrets.GITHUB_TOKEN` — used for git push and creating the GitHub Release |
+
+## Chrome extension
+
+The optional [Chrome extension](extension/README.md) shows the current package version and the exact next version directly in GitHub's **Run workflow** form.
+
+<img src="https://raw.githubusercontent.com/vitalets/npm-release/main/extension/screenshot.png" alt="Chrome extension showing the current and next package versions in GitHub's Run workflow form" width="368">
+
+## CLI usage
+
+Trigger your release workflow from the terminal. Requires [GitHub CLI](https://cli.github.com/) authenticated with `gh auth login`.
+
+```sh
+npx @vitalets/npm-release .github/workflows/release.yml
+```
+
+Or add a script to your `package.json`:
+
+```json
+{
+  "scripts": {
+    "release": "npx @vitalets/npm-release .github/workflows/release.yml"
+  }
+}
+```
+
+Then run `npm run release`.
+
+Use `--channel` to skip the channel prompt. For example, to release the `next` channel from the `next` branch:
+
+```json
+{
+  "scripts": {
+    "release": "npx @vitalets/npm-release .github/workflows/release.yml",
+    "release:next": "npm run release -- --branch next --channel next"
+  }
+}
+```
+
+The channel must match a workflow choice (or be a valid channel when the workflow uses a string input). Other inputs and the final confirmation remain interactive. Branch and channel are independent; `--channel next` alone still targets `main`.
+
+Check out `main` (or pass `--branch <name>`) with a clean working tree and all changes synced with GitHub.
+
+Example session:
+
+```text
+$ npx @vitalets/npm-release .github/workflows/release.yml
+
+Releasing your-org/your-package from the remote branch main on GitHub.
+Local checkout is clean and matches the remote branch.
+
+Current version: 1.2.3
+
+✔ Channel: stable
+? Version:
+❯ patch → 1.2.4
+  minor → 1.3.0
+  major → 2.0.0
+
+...after selecting patch...
+
+? Dry run: (y/N) n
+? Skip NPM publish: (y/N) n
+? Skip Changelog and GitHub release: (y/N) n
+
+Release: 1.2.3 → 1.2.4
+
+? Confirm: (Y/n)
+⠋ Starting release workflow…
+✔ Release workflow started.
+https://github.com/your-org/your-package/actions/runs/123456789
+⠋ Waiting for release workflow to finish…
+✔ Release workflow completed successfully.
+⠋ Fetching release changes…
+⠋ Updating local branch…
+✔ Local branch updated.
+```
+
+Dry runs skip the local update. If pulling is unsafe, the CLI provides manual instructions.
+
+### Changelog Merge
+
+After a release, merging the latest changes into your branch can cause conflicts
+in `CHANGELOG.md` if you have already added entries under `[Unreleased]`. The
+release moves existing entries into a versioned section while your branch still
+has them alongside your new changes.
+
+The changelog merge driver handles this automatically: it preserves release
+history and keeps new entries under `[Unreleased]`. Git uses it when merging
+`CHANGELOG.md` after the setup below. Changes that cannot be safely combined still
+require manual conflict resolution.
+
+### Changelog Merge Setup
+
+To set up changelog merging, assign a special merge driver to `CHANGELOG.md` in `.gitattributes` and define it in your local Git config.
+
+#### Manual
+
+Add this rule to the repository root's `.gitattributes`:
+
+```
+/CHANGELOG.md merge=keep-a-changelog
+```
+
+Then run this command inside the repository to configure the merge driver in the local git config:
+
+```sh
+git config --local --replace-all merge.keep-a-changelog.driver 'npx --yes @vitalets/npm-release changelog-merge "%O" "%A" "%B"'
+```
+
+#### Automatic
+
+Run this setup script inside the repository to perform both actions above. It creates or updates `.gitattributes` and configures the merge driver in
+`.git/config`:
+
+```sh
+npx --yes @vitalets/npm-release changelog-merge-setup
+```
+
+After that, when you pull changes, Git uses the driver to merge `CHANGELOG.md`,
+automatically resolving conflicts caused by a release while keeping your new
+entries under `[Unreleased]`.
+
+## Development
+
+See [DEVELOPMENT.md](DEVELOPMENT.md).
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+[MIT](https://github.com/vitalets/npm-release/blob/main/LICENSE)

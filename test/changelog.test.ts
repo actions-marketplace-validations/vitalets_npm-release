@@ -1,14 +1,31 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  stampChangelog,
-  extractReleaseNotes,
-  updateCompareLinks,
-  extractReleasedVersions,
-  removeCompareLinks,
-} from '../scripts/changelog.mts';
+import { getRepositoryUrl } from '../src/utils/repo.ts';
+import { stampChangelog } from '../src/changelog/release.ts';
+import { extractReleaseNotes, extractReleasedVersions } from '../src/changelog/parse.ts';
+import { updateCompareLinks, removeCompareLinks } from '../src/changelog/links.ts';
 
 const REPO_URL = 'https://github.com/owner/repo';
+
+test('getRepositoryUrl builds the URL from GitHub Actions environment variables', () => {
+  assert.equal(
+    getRepositoryUrl({
+      GITHUB_SERVER_URL: 'https://github.com',
+      GITHUB_REPOSITORY: 'owner/repo',
+    }),
+    REPO_URL,
+  );
+});
+
+test('getRepositoryUrl supports GitHub Enterprise and trims surrounding slashes', () => {
+  assert.equal(
+    getRepositoryUrl({
+      GITHUB_SERVER_URL: 'https://github.example.com/',
+      GITHUB_REPOSITORY: '/owner/repo/',
+    }),
+    'https://github.example.com/owner/repo',
+  );
+});
 
 test('stampChangelog inserts versioned heading below [Unreleased]', () => {
   const input = `
@@ -87,4 +104,3 @@ test('updateCompareLinks uses a tag link when only one version exists', () => {
   assert.ok(result.includes('[unreleased]: https://github.com/owner/repo/compare/v1.0.0...HEAD'));
   assert.ok(result.includes('[1.0.0]: https://github.com/owner/repo/releases/tag/v1.0.0'));
 });
-
